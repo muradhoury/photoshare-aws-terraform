@@ -4,6 +4,22 @@
 
 A hands-on cloud engineering project that recreates the infrastructure for a photo-sharing application using Terraform. The lab provisions a load-balanced web tier, a private PostgreSQL database, encrypted object storage, and CPU-driven Auto Scaling. It builds on a previous manual AWS deployment and demonstrates infrastructure automation, troubleshooting and operational validation.
 
+## Business challenge and measurable outcomes
+
+A photo-sharing service needs to accommodate fluctuating demand, protect stored data and expose operational health indicators without requiring operators to manually provision servers for each traffic spike. This portfolio lab models those requirements using repeatable infrastructure automation and demand-responsive capacity management.
+
+| Business objective | Observed lab outcome | Engineering value |
+| --- | --- | --- |
+| Elastic capacity | 2 to 3 healthy EC2 instances (+50%) under controlled CPU load | Adds capacity in response to demand |
+| Operational efficiency | 32 Terraform-managed resources provisioned and destroyed | Repeatable infrastructure lifecycle |
+| Cost control | CPU policy reduced desired capacity from 3 to 2; termination succeeded after draining | Avoids retaining unnecessary compute capacity |
+| Availability | Load-balanced web tier across two Availability Zones | Reduces dependence on one web-tier AZ |
+| Observability | Five custom CloudWatch alarms | Surfaces compute, HTTP, target-health and database risks |
+| Consistency | Final Terraform plan reported no changes | Helps detect configuration drift |
+| Data protection | KMS-encrypted S3 object readback and TLS-verified PostgreSQL query | Demonstrates secure storage and authenticated connectivity |
+
+These are lab observations, not production service-level results. Request throughput, uptime, deployment-time savings and percentage cost savings were not measured. The web workload is an Apache demonstration page, not a complete photo-sharing application; the RDS instance is Single-AZ.
+
 ## Architecture
 
 ```mermaid
@@ -67,29 +83,63 @@ The diagram represents the lab's logical architecture, not a physical inventory.
 
 ## Deployment prerequisites
 
-- Terraform, AWS CLI, Git and an authorized AWS account.
-- AWS credentials configured locally using an appropriate IAM identity. Do not embed credentials in the repository.
-- This lab uses an existing customer-managed KMS key in `us-west-2` and an existing EC2 IAM role and instance profile named `photoshare-project2-ec2`. These were created in the AWS console, not provisioned by the current Terraform configuration.
-- The instance role must have appropriate S3 bucket/object access, KMS key usage and Session Manager permissions. Configure the bucket-specific policy for the actual bucket created by your deployment and allow the deployment identity to pass the designated role. Review policies using least privilege. The exact manual IAM and KMS policies are not included in this documentation package; a fresh-account deployment is not yet fully automated.
-- Supply the existing key ARN locally in `terraform.tfvars` (excluded from Git):
+- Terraform >= 1.4, AWS provider ~> 6.0 (retain the committed provider lock file), AWS CLI v2, Git and an authorized AWS sandbox account with an approved budget and sufficient quotas.
+- A local AWS credential profile named `terraform-local`, configured using an approved authentication method, preferably temporary credentials. The deployment identity needs permissions for the resources in the configuration, including narrowly scoped `iam:PassRole` and any required service-linked role creation.
+- An existing EC2 role and instance profile named `photoshare-project2-ec2`, and an enabled symmetric customer-managed KMS key in `us-west-2`. These are manual prerequisites, not Terraform-managed resources.
 
-```hcl
-kms_key_arn = "<your-existing-kms-key-arn>"
-```
+### Prepare IAM and KMS
+
+1. Create an IAM role for the EC2 service with the name above and trust principal `ec2.amazonaws.com`. Verify that the same-named instance profile contains the role. When using the CLI, create the instance profile and add the role separately.
+2. Attach the AWS-managed `AmazonSSMManagedInstanceCore` policy for Session Manager. Ensure SSM Agent is running and the instance can reach the required Systems Manager endpoints.
+3. Create a dedicated symmetric encrypt/decrypt KMS key in Oregon. Maintain authorized key administration access and grant the EC2 role only required cryptographic usage, not key administration. Record the new key ARN privately; the original lab key was scheduled for deletion.
+4. Supply the key ARN in your local Terraform configuration as described below.
+5. After Terraform creates the S3 bucket, retrieve its actual generated name with `terraform output -raw s3_bucket_name`. Configure a bucket-specific policy on the EC2 role granting `s3:ListBucket` only if needed and `s3:PutObject`/`s3:GetObject` on intended object paths. Allow `kms:GenerateDataKey` and `kms:Decrypt` for the specific KMS key through IAM and the key policy as applicable. Do not grant unrestricted S3 or KMS access. The initial Apache health check does not depend on S3 access.
+
+The exact original manual policies are not included in this repository. These instructions describe the required setup, not a tested turnkey policy. Fresh-account deployment has not been independently retested.
+
+## Environment variables and configuration
+
+| Setting | Value / source | Purpose |
+| --- | --- | --- |
+| `AWS_PROFILE` | `terraform-local` | Selects the AWS CLI profile; Terraform hardcodes this profile in main.tf |
+| `AWS_DEFAULT_REGION` | `us-west-2` | Default CLI region; Terraform specifies the region separately |
+| `instance_type` | `t3.micro` (default) | x86_64 EC2 web instance size |
+| `kms_key_arn` | Required, no default | ARN of an enabled customer-managed key in Oregon |
+| `terraform.tfvars` | Local only | Supplies input values without committing them |
+| `TF_VAR_instance_type`, `TF_VAR_kms_key_arn` | Optional | Alternative Terraform input mechanism; a local tfvars file takes precedence |
+
+RDS generates and manages its master password in Secrets Manager; do not supply a database password in Terraform. The demonstration page does not require application environment variables. Keep real credentials, private tfvars files, state and saved plans out of Git.
 
 ## Deploy and validate
 
-Run from the Terraform project directory after reviewing the source and prerequisites:
+Clone the repository and verify your AWS identity and region:
+
+```bash
+git clone https://github.com/muradhoury/photoshare-aws-terraform.git
+cd photoshare-aws-terraform
+export AWS_PROFILE=terraform-local
+export AWS_DEFAULT_REGION=us-west-2
+aws sts get-caller-identity
+cp terraform.tfvars.example terraform.tfvars
+```
+
+Only copy the example on a fresh checkout; do not overwrite an existing private configuration. Edit the local file and replace the placeholder KMS ARN with your own enabled key ARN. Complete the manual prerequisites above before provisioning.
 
 ```bash
 terraform init
 terraform fmt -check
 terraform validate
 terraform plan
-terraform apply
 ```
 
-Review the plan before approving an apply. AWS resources incur charges. Do not use these commands on an unrelated account or environment.
+If formatting differs, run `terraform fmt` and review the changes before validation. Inspect the plan before applying. AWS compute, database, public IPv4, load balancer, storage, monitoring and KMS resources can incur charges.
+
+```bash
+terraform apply
+terraform output
+```
+
+Approve only the intended sandbox deployment. Configure the bucket-scoped EC2 role policy once the bucket is created.
 
 ```bash
 curl -fsS --max-time 15 "$(terraform output -raw website_url)"
@@ -97,6 +147,9 @@ aws autoscaling describe-auto-scaling-groups \
   --auto-scaling-group-names photoshare-asg \
   --region us-west-2 \
   --query 'AutoScalingGroups[0].{Desired:DesiredCapacity,Instances:length(Instances)}' \
+  --output table --no-cli-pager
+aws cloudwatch describe-alarms --alarm-name-prefix photoshare- \
+  --query 'MetricAlarms[].{Name:AlarmName,State:StateValue}' \
   --output table --no-cli-pager
 terraform plan
 ```
@@ -137,6 +190,80 @@ A bounded internal CPU stress test exercised the target-tracking policy. The gro
 
 Evidence images are cropped and infrastructure identifiers masked where necessary. The exact scale-out activity cause and final post-scale-in instance count were not captured in the evidence included here; the final no-change plan and successful termination support the observed scaling lifecycle.
 
+## Troubleshooting guide
+
+This runbook combines issues encountered during the original lab with recommended diagnostic checks for future deployments.
+
+| Symptom | Diagnose | Resolve or verify |
+| --- | --- | --- |
+| AWS CLI or Terraform authentication fails | Verify the active identity using aws sts get-caller-identity and the terraform-local profile | Refresh approved credentials; never embed access keys in code |
+| ALB errors or unhealthy targets | Inspect target health, listener, security groups and /var/log/cloud-init-output.log | Verify Apache is running, HTTP 80 is permitted from the ALB and / returns 200 |
+| Auto Scaling does not respond | Inspect group-average CPU, scaling activities, capacity limits, warmup and evaluation periods | Enable detailed monitoring in the launch template; existing instances may need monitoring enabled or a controlled refresh; verify replacement health |
+| CloudWatch INSUFFICIENT_DATA | Verify metric namespace, dimensions, sampling and emitted datapoints | Allow sufficient evaluation periods and check actual datapoints; missing data is not evidence of health |
+| S3 or KMS AccessDenied | Check EC2 role, bucket/object policy, key policy and key state | Grant only needed permissions; verify encrypted upload and readback |
+| PostgreSQL authentication fails | Distinguish TCP timeout from password rejection; verify endpoint and username | Retrieve current RDS-managed credentials with an authorized identity and use TLS hostname verification |
+| IAM inventory AccessDenied | Identify the principal and missing permission | Use an authorized administrator session rather than broadening the deployment identity unnecessarily |
+| Versioned S3 bucket prevents teardown | Inspect object versions and delete markers | Back up required data; empty only the dedicated test bucket and retry destruction |
+| Git push authentication fails | Check remote URL and supported GitHub authentication | Use a credential manager, SSH or scoped token; never commit tokens |
+
+### Useful diagnostic commands
+
+```bash
+TG_ARN=$(aws elbv2 describe-target-groups --names photoshare-web-tg \
+  --query 'TargetGroups[0].TargetGroupArn' --output text)
+aws elbv2 describe-target-health --target-group-arn "$TG_ARN"
+aws autoscaling describe-scaling-activities \
+  --auto-scaling-group-name photoshare-asg --max-items 5
+aws cloudwatch describe-alarms --alarm-name-prefix TargetTracking-photoshare-asg
+BUCKET=$(terraform output -raw s3_bucket_name)
+aws s3api get-bucket-encryption --bucket "$BUCKET"
+```
+
+For PostgreSQL verification, use Session Manager to reach a web instance, install a PostgreSQL client if needed and retrieve the AWS RDS CA bundle:
+
+```bash
+sudo dnf install -y postgresql15
+curl -fsSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o /tmp/rds-ca.pem
+# Replace with the hostname only (no :5432) from your Terraform output.
+DB_HOST='your-rds-endpoint'
+PGSSLMODE=verify-full PGSSLROOTCERT=/tmp/rds-ca.pem \
+  psql -h "$DB_HOST" -p 5432 -U dbadmin -d postgres -W
+```
+
+Enter the current master password retrieved via an authorized Secrets Manager session only at the password prompt. Inside psql, run:
+
+```sql
+SELECT current_database(), current_user, NOW();
+```
+
+Then run `\conninfo` to inspect connection details and `\q` to exit. Do not publish credentials or private identifiers in screenshots.
+
+### Monitoring reference
+
+| Custom alarm | Threshold | Evaluation |
+| --- | --- | --- |
+| Web CPU | Average >80% | 2 × 5 minutes |
+| Unhealthy targets | Minimum >0 | 2 × 1 minute |
+| Target HTTP 5xx | Sum >=5 | 1 × 5 minutes |
+| Database CPU | Average >80% | 2 × 5 minutes |
+| Database free storage | Minimum <2 GiB | 2 × 5 minutes |
+
+The custom alarms do not configure notification actions. The CPU target-tracking policy separately manages its own alarms. The HTTP 5xx alarm treats missing data as not breaching, which does not establish successful request handling.
+
+## Resource cleanup and cost management
+
+**Original deployment:** dismantled December 13, 2026. Terraform reported 32 resources destroyed and an empty state. The dedicated IAM role and instance profile were removed; the dedicated KMS key was scheduled for deletion on December 20, 2026. Regional checks reported no remaining Project #2 EC2 instances or EBS volumes, RDS instances, ALB/NLB resources or Elastic IP addresses in the checked region. The original demo URL is no longer live.
+
+For a new deployment, back up required data and verify resource ownership before deletion. The lab database skips the final snapshot and has deletion protection disabled. The versioned S3 bucket has force_destroy set to false.
+
+```bash
+BUCKET=$(terraform output -raw s3_bucket_name)
+aws s3api list-object-versions --bucket "$BUCKET"
+terraform plan -destroy
+```
+
+After reviewing the plan and confirming that all targeted data can be removed, empty the dedicated test bucket (including versions and delete markers) if needed. Run `terraform destroy` and verify with `terraform state list`. Separately remove only the dedicated manual IAM role/profile and schedule deletion of the dedicated KMS key only if no retained data or other workloads depend on it. Review AWS Billing for residual charges, including snapshots, other regions and services. An empty Terraform state does not establish a zero bill.
+
 ## Repository structure
 
 ```text
@@ -149,6 +276,7 @@ terraform-project-2/
 ├── storage.tf
 ├── monitoring.tf
 ├── variables.tf
+├── terraform.tfvars.example
 ├── README.md
 ├── architecture.mmd
 └── screenshots/
@@ -162,8 +290,8 @@ Keep local state, state backups, variable values, saved plans and credentials ou
 - RDS is Single-AZ, with deletion protection disabled and final snapshot skipped for lab cleanup. Production use requires a deliberate backup, recovery and availability strategy.
 - The web endpoint serves a demonstration page. Full photo upload, database-backed application behavior, and end-to-end application functionality are not verified.
 - Move manual IAM and KMS setup into reproducible Terraform, use a secure remote state backend, and add automated checks and CI/CD.
-- For cleanup, review `terraform plan -destroy` before using `terraform destroy`. Back up anything needed first. A versioned S3 bucket may need its test objects and versions removed before deletion; only remove data from the dedicated lab bucket after confirming ownership and intent. Manually created IAM/KMS resources require separate review and cleanup. Do not delete a key still needed for encrypted data or another workload.
+- Add alert notifications, application-specific least-privilege database credentials, tested rollback/backup recovery, and measured availability, throughput and cost baselines. The launch template uses the latest matching AMI; pin and test runtime versions for reproducibility.
 
 ## Skills demonstrated
 
-Terraform (HCL), AWS VPC, EC2, ALB, Auto Scaling, RDS PostgreSQL, S3, IAM, KMS, Secrets Manager, CloudWatch, Systems Manager, Linux shell, AWS CLI, troubleshooting and infrastructure validation.
+Terraform (HCL), AWS VPC, EC2, ALB, Auto Scaling, RDS PostgreSQL, S3, IAM, KMS, Secrets Manager, CloudWatch, Systems Manager, Linux shell, AWS CLI, Git, GitHub, troubleshooting, infrastructure validation and resource lifecycle management.
