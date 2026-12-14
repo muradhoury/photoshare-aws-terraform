@@ -1,0 +1,41 @@
+flowchart TB
+    U[Internet users] -->|HTTP 80| ALB
+    subgraph REGION["AWS Region: us-west-2 (Oregon)"]
+      subgraph VPC["Custom VPC"]
+        IGW[Internet gateway]
+        ALB[Application Load Balancer across public subnets]
+        TG[Target group and HTTP health checks]
+        ALB --> TG
+        subgraph WEB["EC2 Auto Scaling Group: min 2 / max 3"]
+          subgraph A["Public subnet A / AZ A"]
+            E1[Amazon Linux EC2]
+          end
+          subgraph B["Public subnet B / AZ B"]
+            E2[Amazon Linux EC2]
+          end
+        end
+        TG --> E1
+        TG --> E2
+        IGW -. Public routes .-> WEB
+        subgraph DBNET["DB subnet group: private subnets A and B"]
+          DB[(RDS PostgreSQL - Single-AZ)]
+        end
+        E1 -->|TLS / TCP 5432| DB
+        E2 -. Database access path .-> DB
+      end
+      S3[(S3 - private, versioned)]
+      KMS[AWS KMS customer-managed key]
+      IAM[EC2 IAM role / instance profile]
+      SM[Secrets Manager - RDS master secret]
+      CW[CloudWatch metrics and alarms]
+      SSM[Systems Manager Session Manager]
+      WEB -->|IAM-authorized object operations| S3
+      S3 -->|SSE-KMS| KMS
+      IAM -. Temporary credentials .-> WEB
+      DB -. Managed master password .-> SM
+      WEB -. CPU metrics .-> CW
+      ALB -. Health and error metrics .-> CW
+      DB -. CPU and storage metrics .-> CW
+      CW -. Target tracking policy .-> WEB
+      SSM -. Administrative sessions .-> WEB
+    end
