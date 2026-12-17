@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.4"
+  required_version = ">= 1.10.0"
 
   required_providers {
     aws = {
@@ -10,8 +10,7 @@ terraform {
 }
 
 provider "aws" {
-  region  = "us-west-2"
-  profile = "terraform-local"
+  region = "us-west-2"
 }
 
 resource "aws_vpc" "photoshare" {
