@@ -26,7 +26,21 @@ flowchart TD
 | [Deploy #3](https://github.com/muradhoury/photoshare-aws-terraform/actions/runs/50198250693) | Terraform applied a create-only plan for 32 expected addresses. The load balancer returned the PhotoShare demonstration page. |
 | [Destroy #4](https://github.com/muradhoury/photoshare-aws-terraform/actions/runs/50206759490) | Terraform applied the deletion plan and `terraform state list` returned no entries. |
 
-The state bucket, manually configured IAM roles and customer-managed KMS key are outside this teardown. The HTTP check covers web delivery only.
+The HTTP check covered web delivery only.
+
+### Post-teardown audit · December 17, 2026
+
+I checked AWS directly in Oregon (`us-west-2`) after Terraform reported an empty state. The CloudShell queries returned zero matches across eight checks.
+
+| Area | Resources checked |
+| --- | --- |
+| Compute | Pending, running, stopping or stopped EC2 instances, EBS volumes and Auto Scaling groups |
+| Networking | Elastic IP allocations, ELBv2 load balancers and pending, available or deleting NAT gateways |
+| Database | RDS DB instances and DB snapshots |
+
+I retained the versioned S3 backend and the IAM roles outside the lab stack. All six versions of the Terraform state object used S3-managed encryption (SSE-S3). I scheduled the separate application KMS key for deletion on January 16, 2027. A future deployment requires an enabled key and an updated key ARN.
+
+The regional checks cover the resources listed above. I reviewed account billing separately because credits can offset usage charges.
 
 ## Business challenge and measurable outcomes
 
@@ -125,7 +139,7 @@ The exact original manual policies are not included in this repository. These in
 
 | Setting | Value / source | Purpose |
 | --- | --- | --- |
-| `AWS_PROFILE` | `terraform-local` | Selects the AWS CLI profile; Terraform hardcodes this profile in main.tf |
+| `AWS_PROFILE` | `terraform-local` | Selects a local AWS profile. GitHub Actions uses temporary credentials from OIDC. |
 | `AWS_DEFAULT_REGION` | `us-west-2` | Default CLI region; Terraform specifies the region separately |
 | `instance_type` | `t3.micro` (default) | x86_64 EC2 web instance size |
 | `kms_key_arn` | Required, no default | ARN of an enabled customer-managed key in Oregon |
@@ -262,7 +276,9 @@ I reproduced the issue with a backend-free initialization on Ubuntu. Terraform v
 
 The [independent plan job](https://github.com/muradhoury/photoshare-aws-terraform/actions/runs/50206759511) failed while refreshing live infrastructure. AWS denied `ec2:DescribeVpcs`, `s3:GetBucketPublicAccessBlock`, `s3:GetBucketVersioning` and `s3:GetEncryptionConfiguration`. The approved teardown used a separate deployment role and succeeded.
 
-**Open follow-up.** Scope the planning role's EC2 read access to the lab region and its S3 reads to the application bucket. Retest with resources present and refresh enabled. A plan against empty state cannot verify these permissions.
+I added `PhotoshareProject3PlanRefresh` to the planning role and verified that the deployment role no longer carried that policy. The policy scopes VPC discovery to Oregon and bucket configuration reads to same-account buckets matching `photoshare-project2-*`.
+
+**Verification pending.** Retest the planning role with refresh enabled during the next authorized deployment. A plan against empty state cannot exercise those reads.
 
 ### Useful diagnostic commands
 
