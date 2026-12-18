@@ -226,6 +226,14 @@ aws iam list-attached-role-policies \
 # AmazonSSMManagedInstanceCore
 ```
 
+### Project 3 Linux provider checksum failure
+
+[Deployment 2](https://github.com/muradhoury/photoshare-aws-terraform/actions/runs/50197518972) authenticated to AWS and initialized the S3 backend, but validation failed before apply. The read-only dependency lock file lacked the unpacked Linux checksum for AWS provider 6.75.0.
+
+I reproduced the issue with a backend-free initialization on Ubuntu. Terraform verified HashiCorp's signature and generated one additional `h1:` checksum. I [committed that checksum](https://github.com/muradhoury/photoshare-aws-terraform/commit/2b5ac25a02f61933d4e34bb3f5dfa1cd91342bd9) while preserving the provider version, prior checksums and read-only deployment setting. [CI](.github/workflows/terraform-validate.yml) now checks the lock file for changes after initialization.
+
+[Deployment 3](https://github.com/muradhoury/photoshare-aws-terraform/actions/runs/50198250693) passed the production approval gate and applied a plan covering all 32 expected resource addresses. The HTTP check retrieved the PhotoShare test page through the load balancer. This check covers web delivery only. See the [S3 lock history](screenshots/project-3-terraform-state-locking.png) for evidence of lock acquisition and release during planning.
+
 ### Useful diagnostic commands
 
 ```bash

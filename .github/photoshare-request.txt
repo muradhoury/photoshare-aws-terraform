@@ -1,1 +1,1 @@
-DEPLOY PhotoShare lab
+DESTROY PhotoShare lab
