@@ -29,6 +29,9 @@ jobs:
       - name: Initialize Terraform
         run: terraform init -backend=false -input=false
 
+      - name: Check for missing Linux provider checksums
+        run: git diff --exit-code -- .terraform.lock.hcl
+
       - name: Validate Terraform
         run: terraform validate
 
