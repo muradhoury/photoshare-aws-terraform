@@ -1,0 +1,133 @@
+name: PhotoShare lab lifecycle
+run-name: "PhotoShare lab • ${{ github.event.head_commit.message == 'DESTROY PhotoShare lab' && 'Destroy' || github.event.head_commit.message == 'DEPLOY PhotoShare lab' && 'Deploy' || 'No operation' }}"
+
+# Change .github/photoshare-request.txt on project-3-cicd.
+# The file and single-line commit message must both equal DEPLOY PhotoShare lab
+# or DESTROY PhotoShare lab. Use a fresh commit for each request.
+on:
+  push:
+    branches: [project-3-cicd]
+    paths: [.github/photoshare-request.txt, .github/workflows/photoshare-lab.yml]
+
+permissions: {}
+concurrency:
+  group: photoshare-lab-lifecycle
+  cancel-in-progress: false
+
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      operation: ${{ steps.check.outputs.operation }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - id: check
+        name: Check explicit lab request
+        shell: bash
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          case "$MESSAGE" in
+            'DEPLOY PhotoShare lab') operation=deploy ;;
+            'DESTROY PhotoShare lab') operation=destroy ;;
+            *) echo "No explicit request. No AWS access."; exit 0 ;;
+          esac
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(cat .github/photoshare-request.txt)" = "$MESSAGE"
+          echo "operation=$operation" >> "$GITHUB_OUTPUT"
+
+  execute:
+    needs: request
+    if: needs.request.outputs.operation != '' && github.run_attempt == '1'
+    name: "${{ needs.request.outputs.operation }} PhotoShare lab"
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      OPERATION: ${{ needs.request.outputs.operation }}
+      TF_IN_AUTOMATION: "true"
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - name: Reject superseded requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/project-3-cicd" --jq .object.sha)" = "$GITHUB_SHA"
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: lab-${{ github.run_id }}
+          aws-region: us-west-2
+          mask-aws-account-id: true
+      - name: Verify identity and initialize locked backend
+        env:
+          BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          KEY_ARN: ${{ secrets.TF_KMS_KEY_ARN }}
+        run: |
+          account=$(aws sts get-caller-identity --query Account --output text)
+          caller=$(aws sts get-caller-identity --query Arn --output text)
+          test "$caller" = "arn:aws:sts::$account:assumed-role/photoshare-project3-deploy-role/lab-$GITHUB_RUN_ID"
+          [[ "$KEY_ARN" == "arn:aws:kms:us-west-2:$account:key/"* ]]
+          terraform init -no-color -input=false -lockfile=readonly -backend-config="bucket=${BUCKET:?}"
+          terraform validate -no-color
+      - name: Check scope and apply the exact local plan
+        shell: bash
+        env:
+          TF_VAR_kms_key_arn: ${{ secrets.TF_KMS_KEY_ARN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          plan="$RUNNER_TEMP/lab.plan"
+          trap 'rm -f "$plan"' EXIT
+          case "$OPERATION" in
+            deploy) options=() ;;
+            destroy) options=(-destroy) ;;
+            *) exit 1 ;;
+          esac
+          terraform plan "${options[@]}" -input=false -lock-timeout=2m -no-color -out="$plan" >/dev/null
+          terraform show -json "$plan" | jq -e --arg op "$OPERATION" '
+            ["aws_autoscaling_group.web","aws_autoscaling_policy.cpu","aws_cloudwatch_metric_alarm.database_cpu","aws_cloudwatch_metric_alarm.database_storage","aws_cloudwatch_metric_alarm.http_errors","aws_cloudwatch_metric_alarm.unhealthy_hosts","aws_cloudwatch_metric_alarm.web_cpu","aws_db_instance.photoshare","aws_db_subnet_group.photoshare","aws_internet_gateway.photoshare","aws_launch_template.web","aws_lb.photoshare","aws_lb_listener.http","aws_lb_target_group.web","aws_route_table.private","aws_route_table.public","aws_route_table_association.private_a","aws_route_table_association.private_b","aws_route_table_association.public_a","aws_route_table_association.public_b","aws_s3_bucket.photoshare","aws_s3_bucket_public_access_block.photoshare","aws_s3_bucket_server_side_encryption_configuration.photoshare","aws_s3_bucket_versioning.photoshare","aws_security_group.alb","aws_security_group.database","aws_security_group.web","aws_subnet.private_a","aws_subnet.private_b","aws_subnet.public_a","aws_subnet.public_b","aws_vpc.photoshare"] as $expected |
+            [.resource_changes[]? | select(.mode == "managed")] as $items |
+            ($items | length) > 0 and
+            all($items[]; .address as $a | ($expected | index($a)) != null) and
+            (if $op == "deploy" then
+              ([$items[].address] | sort) == $expected and
+              all($items[]; .change.actions == ["create"])
+            else
+              all($items[]; .change.actions == ["delete"])
+            end)
+          ' >/dev/null || { echo "::error::Unexpected plan. Review state before retrying."; exit 1; }
+          terraform apply -input=false -no-color -lock-timeout=2m "$plan" >/dev/null
+      - name: Verify lab result
+        shell: bash
+        run: |
+          if [[ "$OPERATION" == destroy ]]; then
+            state=$(terraform state list)
+            test -z "$state"
+            echo "No resources remain in this Terraform state." >> "$GITHUB_STEP_SUMMARY"
+          else
+            url=$(terraform output -raw website_url)
+            [[ "$url" == http://photoshare-alb-*.us-west-2.elb.amazonaws.com ]]
+            for attempt in {1..20}; do
+              if curl -fs --max-time 8 "$url" | grep -Fq 'PhotoShare - Deployed with Terraform'; then
+                echo "PhotoShare HTTP health check passed." >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+              sleep 15
+            done
+            echo "::error::HTTP check failed. Resources may still incur charges."
+            exit 1
+          fi
