@@ -206,6 +206,26 @@ This runbook combines issues encountered during the original lab with recommende
 | Versioned S3 bucket prevents teardown | Inspect object versions and delete markers | Back up required data; empty only the dedicated test bucket and retry destruction |
 | Git push authentication fails | Check remote URL and supported GitHub authentication | Use a credential manager, SSH or scoped token; never commit tokens |
 
+### Project 3 preflight check for a missing EC2 instance profile
+
+The [Terraform plan](https://github.com/muradhoury/photoshare-aws-terraform/actions/runs/50190447161) succeeded with 32 proposed additions, but a pre-deployment check in AWS CloudShell returned `NoSuchEntity` for `GetInstanceProfile`. Project 2 cleanup had removed the role and instance profile. The [launch template](autoscaling.tf) still referenced the profile by name, so the successful plan alone did not establish that EC2 could use it.
+
+**Resolution.** I recreated `photoshare-project2-ec2` in the IAM console with EC2 as the trusted service and attached `AmazonSSMManagedInstanceCore`. The console created the matching instance profile.
+
+**Verification.** I ran both checks before deployment. The first confirmed the role inside the profile. The second confirmed the attached Systems Manager policy.
+
+```bash
+aws iam get-instance-profile \
+  --instance-profile-name photoshare-project2-ec2 \
+  --query 'InstanceProfile.Roles[].RoleName' --output text
+# photoshare-project2-ec2
+
+aws iam list-attached-role-policies \
+  --role-name photoshare-project2-ec2 \
+  --query 'AttachedPolicies[].PolicyName' --output text
+# AmazonSSMManagedInstanceCore
+```
+
 ### Useful diagnostic commands
 
 ```bash
