@@ -40,3 +40,15 @@ jobs:
 
       - name: Validate Terraform
         run: terraform validate -no-color
+
+      - name: Preview infrastructure changes
+        env:
+          TF_VAR_kms_key_arn: ${{ secrets.TF_KMS_KEY_ARN }}
+        shell: bash
+        run: |
+          if [[ ! "$TF_VAR_kms_key_arn" =~ ^arn:aws:kms:us-west-2:[0-9]{12}:key/[a-f0-9-]{36}$ ]]; then
+            echo "::error::Check TF_KMS_KEY_ARN. Use the full Oregon KMS key ARN."
+            exit 1
+          fi
+          terraform plan -input=false -no-color -lock-timeout=60s \
+            | grep -E '^Plan: |^No changes\.|^Changes to Outputs:'
