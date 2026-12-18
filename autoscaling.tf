@@ -38,6 +38,10 @@ resource "aws_launch_template" "web" {
   EOF
   )
 
+  tags = {
+    Name = "photoshare-web-template"
+  }
+
   tag_specifications {
     resource_type = "instance"
 
