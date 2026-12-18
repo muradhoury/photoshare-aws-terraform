@@ -4,6 +4,30 @@
 
 A hands-on cloud engineering project that recreates the infrastructure for a photo-sharing application using Terraform. The lab provisions a load-balanced web tier, a private PostgreSQL database, encrypted object storage, and CPU-driven Auto Scaling. It builds on a previous manual AWS deployment and demonstrates infrastructure automation, troubleshooting and operational validation.
 
+## Project 3 | GitHub Actions deployment and teardown
+
+On December 17, 2026, I used GitHub Actions to deploy and remove the PhotoShare lab in Oregon. The [lifecycle workflow](.github/workflows/photoshare-lab.yml) checks the request, requires approval through the `production` environment and rejects superseded commits. GitHub uses OIDC to obtain temporary AWS credentials. Planning and deployment use separate IAM roles.
+
+```mermaid
+flowchart TD
+    A["Push to project-3-cicd"] --> B["Validate and plan with the planning role"]
+    A --> C["Check explicit deploy or destroy request"]
+    C --> D["Review in production environment"]
+    D --> E["Assume deployment role via OIDC"]
+    E --> F["Check saved plan against resource allowlist"]
+    F --> G["Deploy and check HTTP response"]
+    F --> H["Destroy and check for empty state"]
+    B -.-> I["Versioned S3 state and lock file"]
+    E -.-> I
+```
+
+| Run | Verified result |
+| --- | --- |
+| [Deploy #3](https://github.com/muradhoury/photoshare-aws-terraform/actions/runs/50198250693) | Terraform applied a create-only plan for 32 expected addresses. The load balancer returned the PhotoShare demonstration page. |
+| [Destroy #4](https://github.com/muradhoury/photoshare-aws-terraform/actions/runs/50206759490) | Terraform applied the deletion plan and `terraform state list` returned no entries. |
+
+The state bucket, manually configured IAM roles and customer-managed KMS key are outside this teardown. The HTTP check covers web delivery only.
+
 ## Business challenge and measurable outcomes
 
 A photo-sharing service needs to accommodate fluctuating demand, protect stored data and expose operational health indicators without requiring operators to manually provision servers for each traffic spike. This portfolio lab models those requirements using repeatable infrastructure automation and demand-responsive capacity management.
@@ -126,7 +150,7 @@ cp terraform.tfvars.example terraform.tfvars
 Only copy the example on a fresh checkout; do not overwrite an existing private configuration. Edit the local file and replace the placeholder KMS ARN with your own enabled key ARN. Complete the manual prerequisites above before provisioning.
 
 ```bash
-terraform init
+terraform init -backend-config="bucket=${TF_STATE_BUCKET:?Set TF_STATE_BUCKET first}"
 terraform fmt -check
 terraform validate
 terraform plan
@@ -234,6 +258,12 @@ I reproduced the issue with a backend-free initialization on Ubuntu. Terraform v
 
 [Deployment 3](https://github.com/muradhoury/photoshare-aws-terraform/actions/runs/50198250693) passed the production approval gate and applied a plan covering all 32 expected resource addresses. The HTTP check retrieved the PhotoShare test page through the load balancer. This check covers web delivery only. See the [S3 lock history](screenshots/project-3-terraform-state-locking.png) for evidence of lock acquisition and release during planning.
 
+### Project 3 planning role could not refresh deployed resources
+
+The [independent plan job](https://github.com/muradhoury/photoshare-aws-terraform/actions/runs/50206759511) failed while refreshing live infrastructure. AWS denied `ec2:DescribeVpcs`, `s3:GetBucketPublicAccessBlock`, `s3:GetBucketVersioning` and `s3:GetEncryptionConfiguration`. The approved teardown used a separate deployment role and succeeded.
+
+**Open follow-up.** Scope the planning role's EC2 read access to the lab region and its S3 reads to the application bucket. Retest with resources present and refresh enabled. A plan against empty state cannot verify these permissions.
+
 ### Useful diagnostic commands
 
 ```bash
@@ -317,7 +347,7 @@ Keep local state, state backups, variable values, saved plans and credentials ou
 - The web tier uses public IPs and HTTP; a production deployment should consider private compute subnets, HTTPS and appropriate egress design.
 - RDS is Single-AZ, with deletion protection disabled and final snapshot skipped for lab cleanup. Production use requires a deliberate backup, recovery and availability strategy.
 - The web endpoint serves a demonstration page. Full photo upload, database-backed application behavior, and end-to-end application functionality are not verified.
-- Move manual IAM and KMS setup into reproducible Terraform, use a secure remote state backend, and add automated checks and CI/CD.
+- Move manual IAM and KMS setup into reproducible Terraform and verify planning permissions against deployed infrastructure.
 - Add alert notifications, application-specific least-privilege database credentials, tested rollback/backup recovery, and measured availability, throughput and cost baselines. The launch template uses the latest matching AMI; pin and test runtime versions for reproducibility.
 
 ## Skills demonstrated
