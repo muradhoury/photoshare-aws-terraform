@@ -1,0 +1,35 @@
+name: Production OIDC check
+run-name: Verify production role (no deployment)
+
+on:
+  push:
+    branches: [project-3-cicd]
+    paths: ['.github/workflows/production-oidc-check.yml']
+
+permissions:
+  id-token: write
+
+jobs:
+  verify:
+    name: Verify AWS identity only
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Assume deployment role through OIDC
+        uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: photoshare-check-${{ github.run_id }}
+          aws-region: us-west-2
+          mask-aws-account-id: true
+          retry-max-attempts: 3
+      - name: Confirm expected deployment role
+        shell: bash
+        run: |
+          caller="$(aws sts get-caller-identity --query Arn --output text)"
+          if [[ "$caller" != arn:aws:sts::*:assumed-role/photoshare-project3-deploy-role/photoshare-check-"$GITHUB_RUN_ID" ]]; then
+            echo "::error::Unexpected AWS identity."
+            exit 1
+          fi
+          echo "Production deployment role verified. No resources changed."
