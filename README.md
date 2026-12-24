@@ -2,11 +2,13 @@
 
 **Infrastructure as Code · AWS · Linux · Security · Observability**
 
-A hands-on cloud engineering project that recreates the infrastructure for a photo-sharing application using Terraform. The lab provisions a load-balanced web tier, a private PostgreSQL database, encrypted object storage, and CPU-driven Auto Scaling. It builds on a previous manual AWS deployment and demonstrates infrastructure automation, troubleshooting and operational validation.
+This lab uses Terraform to provision a two-zone AWS web tier, a private PostgreSQL database and encrypted S3 storage. The goal was to reproduce the infrastructure and test how capacity changed under load.
+
+**Result.** Terraform created and removed 32 resources. The web tier grew from two to three healthy instances during a CPU load test.
+
+[Architecture](#architecture) · [Key Engineering Decisions](#key-engineering-decisions) · [Scaling evidence](#operational-validation) · [Troubleshooting](#troubleshooting-guide)
 
 ## Business challenge and measurable outcomes
-
-A photo-sharing service needs to accommodate fluctuating demand, protect stored data and expose operational health indicators without requiring operators to manually provision servers for each traffic spike. This portfolio lab models those requirements using repeatable infrastructure automation and demand-responsive capacity management.
 
 | Business objective | Observed lab outcome | Engineering value |
 | --- | --- | --- |
@@ -80,6 +82,15 @@ The diagram represents the lab's logical architecture, not a physical inventory.
 | Object storage | S3 Block Public Access, versioning, customer-managed SSE-KMS, S3 Bucket Key |
 | Observability | CloudWatch alarms for web CPU, HTTP errors, unhealthy targets, database CPU and low storage |
 | Administration | IAM instance profile and Systems Manager Session Manager |
+
+## Key Engineering Decisions
+
+| Decision | Reason | Evidence or limitation |
+| --- | --- | --- |
+| Check a second Terraform plan after deployment | A second plan can reveal unexpected differences between the configuration and live infrastructure. | The [final plan](screenshots/terraform-no-changes.png) proposed no changes. |
+| Start with two web servers and cap the group at three | The lab can demonstrate scaling while limiting compute usage. | The [scale-out test](screenshots/autoscaling-scale-out.png) showed three healthy instances. This measures capacity, not request throughput. |
+| Drain connections during scale-in | Removing a busy server immediately can interrupt requests. | [Activity history](screenshots/autoscaling-scale-in-policy.png) showed draining before termination. |
+| Use a private Single-AZ PostgreSQL instance | A single instance kept the lab small while allowing a TLS connection test. | The subnet group spans two zones. Database failover remains untested. |
 
 ## Deployment prerequisites
 
